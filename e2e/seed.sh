@@ -1,6 +1,4 @@
-#!/usr/bin/env bash
-# Idempotent seed for a fresh (or existing) stack: guarantees the users and
-# catalog the e2e regression needs. Safe to run repeatedly.
+
 set -u
 
 BASE="http://localhost:80"

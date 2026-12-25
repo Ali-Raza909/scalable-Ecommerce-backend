@@ -11,9 +11,7 @@ pub struct StockUnit {
     pub quantity: i32,
 }
 
-/// Maps order items onto the stock units they must restore. Pure so the
-/// mapping contract (product_id + quantity pass-through) is unit-testable
-/// independent of the DB.
+
 pub fn order_items_to_units(items: &[OrderItem]) -> Vec<StockUnit> {
     items
         .iter()
@@ -45,8 +43,7 @@ pub async fn cancel_order_and_restore_stock(
     order_id: Uuid,
     trace: Option<&str>,
 ) -> Result<Option<Order>, AppError> {
-    // guarded: only the pending -> cancelled transition returns a row, so a
-    // retried/double-cancelled order restores its stock exactly once.
+    
     let order = db::mark_order_cancelled_if_pending(&state.pool, order_id).await?;
 
     if order.is_some() {

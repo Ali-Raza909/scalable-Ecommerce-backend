@@ -8,23 +8,18 @@ use uuid::Uuid;
 
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
 
-/// A single trace id shared by every service hop of one user action
-/// (reserve -> pay -> confirm -> notify), so logs from different services can
-/// be stitched together by grepping one id.
+
 #[derive(Debug, Clone, Copy)]
 pub struct RequestId(pub Uuid);
 
-/// Reuses a valid inbound `x-request-id` so the trace survives service hops.
-/// Anything unparsable is replaced with a fresh id rather than trusted, so a
-/// caller cannot smuggle arbitrary text into our logs.
+
 pub fn resolve_request_id(inbound: Option<&str>) -> Uuid {
     inbound
         .and_then(|value| Uuid::parse_str(value.trim()).ok())
         .unwrap_or_else(Uuid::new_v4)
 }
 
-/// Stashes the trace id in request extensions (for handlers to log) and echoes
-/// it back on the response so a client can quote it in a bug report.
+
 pub async fn request_id_middleware(mut request: Request, next: Next) -> Response {
     let inbound = request
         .headers()

@@ -114,9 +114,7 @@ pub async fn create_order(
         }
     };
 
-    // order stays 'pending'; the webhook-driven payment-confirm marks it paid (or cancelled).
-    // cart is cleared now (only the caller's token can do this); notification
-    // moves to payment-confirm so it only fires after payment actually succeeds.
+    
 
     if let Err(e) = state.client.clear_cart(&token, trace_id.as_deref()).await {
         tracing::warn!("Failed to clear cart for user {}: {:?}", user_id, e);

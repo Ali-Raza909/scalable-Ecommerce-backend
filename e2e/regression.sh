@@ -1,10 +1,4 @@
-#!/usr/bin/env bash
-# End-to-end regression for the scalable e-commerce platform.
-# Exercises the full checkout saga through the Traefik gateway plus the
-# Safepay webhook-driven confirm/cancel paths (synthetic, signed payloads
-# injected over the internal docker network) and the timeout sweep.
-#
-# Green exit code 0; any failure -> 1. Prints PASS/FAIL per check.
+
 set -u
 
 BASE="http://localhost:80"
@@ -29,8 +23,7 @@ order_status() { docker compose exec -T order-db psql -U order_svc -d orders -tA
 pay_status()   { docker compose exec -T payment-db psql -U payment_svc -d payments -tAc "select status from payments where order_id='$1'"; }
 stock()        { docker compose exec -T product-db psql -U product_svc -d products -tAc "select stock_quantity from products where id='$1'"; }
 
-# Injects a signed webhook over the docker network (payment-service is not
-# host-exposed by design). $1=order_id $2=event type (succeeded|failed)
+
 send_webhook() {
   local oid="$1" typ="$2" statev
   if [ "$typ" = "succeeded" ]; then statev="TRACKER_ENDED"; else statev="TRACKER_FAILED"; fi

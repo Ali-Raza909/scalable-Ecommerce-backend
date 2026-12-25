@@ -7,10 +7,8 @@ use crate::db;
 use crate::handlers::compensation;
 use crate::state::AppState;
 
-/// Orders with `created_at` before this instant are past the grace period.
 fn stale_cutoff(now: DateTime<Utc>, grace: Duration) -> DateTime<Utc> {
-    // A duration too large for chrono (or a zero/negative one) degrades to "now",
-    // which either times everything out immediately or enforces no timeout.
+    
     now - chrono::Duration::from_std(grace).unwrap_or_default()
 }
 
@@ -25,9 +23,7 @@ pub fn spawn_pending_order_timeout(state: AppState, grace: Duration, interval: D
             match db::get_stale_pending_orders(&state.pool, cutoff).await {
                 Ok(ids) => {
                     for id in ids {
-                        // guarded + idempotent: a cancelled order (webhook, admin,
-                        // earlier sweep) is a no-op here and restores stock once.
-                        // Background task: no request context to propagate.
+                        
                         match compensation::cancel_order_and_restore_stock(&state, id, None).await {
                             Ok(Some(_)) => tracing::info!(
                                 "Timeout: order {} past grace period; cancelled and stock restored",

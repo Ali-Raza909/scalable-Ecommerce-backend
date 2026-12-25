@@ -14,10 +14,7 @@ use crate::state::AppState;
 fn valid_next_status(current: &str, requested: &str) -> bool {
     let allowed: &[&str] = match current {
         "pending" => &["paid", "cancelled"],
-        // paid -> cancelled is intentionally BLOCKED: cancelling a paid order
-        // without a real (Safepay) refund would strand the customer's money
-        // while either holding stock or reselling it. Refunds need the refund
-        // API + a new state machine branch; that is a feature of its own.
+       
         "paid" => &["shipped"],
         "shipped" => &["delivered"],
         _ => &[],
@@ -25,8 +22,7 @@ fn valid_next_status(current: &str, requested: &str) -> bool {
     allowed.contains(&requested)
 }
 
-/// The only endpoint carrying admin powers is the status PATCH; anything else
-/// the system allows a normal user to do is not in scope for role gating.
+
 fn is_admin(claims: &Claims) -> bool {
     claims.role == "admin"
 }
@@ -109,8 +105,7 @@ mod tests {
 
     #[test]
     fn paid_may_only_be_shipped_never_cancelled() {
-        // paid -> cancelled is deliberately blocked (refund semantics), and
-        // delivery/skipping states are not allowed from paid.
+       
         assert!(valid_next_status("paid", "shipped"));
         assert!(!valid_next_status("paid", "cancelled"));
         assert!(!valid_next_status("paid", "delivered"));

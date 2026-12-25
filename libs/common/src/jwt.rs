@@ -27,8 +27,7 @@ pub fn decode_token(token: &str, secret: &str) -> Result<Claims, jsonwebtoken::e
     Ok(token_data.claims)
 }
 
-/// Extracts the bare token from an `Authorization: Bearer <token>` header value.
-/// Shared by every service's auth middleware so parsing is defined once.
+
 pub fn bearer_token(auth_header: &str) -> Option<&str> {
     auth_header.strip_prefix("Bearer ")
 }

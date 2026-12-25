@@ -35,15 +35,13 @@ fn verify_signature(signature: &str, headers: &HeaderMap, body: &[u8], secret: &
         || verify_timestamp_scheme(signature, timestamp, body, secret)
 }
 
-/// Plain HMAC scheme: signature is HMAC-SHA512 (or SHA-256) of the raw body,
-/// hex-encoded, keyed with the raw webhook secret.
+
 fn verify_hmac(signature: &str, body: &[u8], secret: &[u8]) -> bool {
     let computed = [hex_hmac_sha512(secret, body), hex_hmac_sha256(secret, body)];
     computed.iter().any(|c| c == signature)
 }
 
-/// Timestamp scheme: signature is HMAC-SHA256 over `"<timestamp>.<body>"`,
-/// keyed with the base64-decoded secret.
+
 fn verify_timestamp_scheme(
     signature: &str,
     timestamp: Option<&str>,
@@ -68,10 +66,7 @@ enum WebhookKind {
     Failed,
 }
 
-/// Classifies a webhook by its event type (preferred) then by state field.
-/// Type wins, matching how the handler dispatches: a `payment.failed` event
-/// can carry `state: TRACKER_ENROLLED` (observed in production), so the event
-/// type must be authoritative.
+
 fn classify_event(event_type: &str, state: &str) -> Option<WebhookKind> {
     if event_type == "payment.succeeded" || matches!(state, "TRACKER_ENDED" | "PAID") {
         Some(WebhookKind::Succeeded)
@@ -166,10 +161,7 @@ async fn confirm_order(state: &AppState, tracker: &str, status: &str) {
     {
         Ok(resp) if resp.status().is_success() => {
             if status == "paid" {
-                // Distinguish a genuine pending -> paid flip from a late payment
-                // that arrived after the order was already cancelled (e.g. by the
-                // timeout job) or was already paid. Money has moved for an order
-                // we will not fulfil: surface it loudly and flag the payment.
+               
                 match resp.json::<serde_json::Value>().await {
                     Ok(body) => {
                         let order_status = body["order_status"].as_str().unwrap_or("unknown");

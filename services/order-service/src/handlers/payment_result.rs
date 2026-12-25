@@ -1,7 +1,6 @@
 use axum::{extract::Path, http::StatusCode, response::Html};
 
-// Public landing page hit by the browser after Safepay's hosted checkout
-// redirects the customer. Purely presentational until a real frontend exists.
+
 pub async fn payment_result(
     Path((order_id, result)): Path<(String, String)>,
 ) -> (StatusCode, Html<String>) {

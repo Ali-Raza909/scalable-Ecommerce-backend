@@ -1,0 +1,176 @@
+x-service-defaults: &service-defaults
+  restart: unless-stopped
+  logging: &logging
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-postgres-defaults: &postgres-defaults
+  <<: *service-defaults
+  image: postgres:16
+  healthcheck:
+    test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+    interval: 5s
+    timeout: 5s
+    retries: 10
+
+services:
+  user-db:
+    <<: *postgres-defaults
+    environment:
+      POSTGRES_USER: user_svc
+      POSTGRES_PASSWORD: ${USER_DB_PASSWORD:?Set USER_DB_PASSWORD}
+      POSTGRES_DB: users
+    volumes:
+      - user_db_data:/var/lib/postgresql/data
+
+  product-db:
+    <<: *postgres-defaults
+    environment:
+      POSTGRES_USER: product_svc
+      POSTGRES_PASSWORD: ${PRODUCT_DB_PASSWORD:?Set PRODUCT_DB_PASSWORD}
+      POSTGRES_DB: products
+    volumes:
+      - product_db_data:/var/lib/postgresql/data
+
+  order-db:
+    <<: *postgres-defaults
+    environment:
+      POSTGRES_USER: order_svc
+      POSTGRES_PASSWORD: ${ORDER_DB_PASSWORD:?Set ORDER_DB_PASSWORD}
+      POSTGRES_DB: orders
+    volumes:
+      - order_db_data:/var/lib/postgresql/data
+
+  payment-db:
+    <<: *postgres-defaults
+    environment:
+      POSTGRES_USER: payment_svc
+      POSTGRES_PASSWORD: ${PAYMENT_DB_PASSWORD:?Set PAYMENT_DB_PASSWORD}
+      POSTGRES_DB: payments
+    volumes:
+      - payment_db_data:/var/lib/postgresql/data
+
+  cart-redis:
+    <<: *service-defaults
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - cart_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  user-service:
+    <<: *service-defaults
+    image: ${IMAGE_PREFIX:?Set IMAGE_PREFIX}/ecom-user-service:${IMAGE_TAG:?Set IMAGE_TAG}
+    environment:
+      DATABASE_URL: postgres://user_svc:${USER_DB_PASSWORD}@user-db:5432/users
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+    depends_on:
+      user-db:
+        condition: service_healthy
+
+  product-service:
+    <<: *service-defaults
+    image: ${IMAGE_PREFIX:?Set IMAGE_PREFIX}/ecom-product-service:${IMAGE_TAG:?Set IMAGE_TAG}
+    environment:
+      DATABASE_URL: postgres://product_svc:${PRODUCT_DB_PASSWORD}@product-db:5432/products
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+    depends_on:
+      product-db:
+        condition: service_healthy
+
+  cart-service:
+    <<: *service-defaults
+    image: ${IMAGE_PREFIX:?Set IMAGE_PREFIX}/ecom-cart-service:${IMAGE_TAG:?Set IMAGE_TAG}
+    environment:
+      REDIS_URL: redis://cart-redis:6379
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+    depends_on:
+      cart-redis:
+        condition: service_healthy
+
+  order-service:
+    <<: *service-defaults
+    image: ${IMAGE_PREFIX:?Set IMAGE_PREFIX}/ecom-order-service:${IMAGE_TAG:?Set IMAGE_TAG}
+    environment:
+      DATABASE_URL: postgres://order_svc:${ORDER_DB_PASSWORD}@order-db:5432/orders
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+      ORDER_TIMEOUT_MINUTES: ${ORDER_TIMEOUT_MINUTES:-15}
+      USER_SERVICE_URL: http://user-service:8081
+      PRODUCT_SERVICE_URL: http://product-service:8082
+      CART_SERVICE_URL: http://cart-service:8083
+      PAYMENT_SERVICE_URL: http://payment-service:8085
+      NOTIFICATION_SERVICE_URL: http://notification-service:8086
+    depends_on:
+      order-db:
+        condition: service_healthy
+      user-service:
+        condition: service_started
+      product-service:
+        condition: service_started
+      cart-service:
+        condition: service_started
+      payment-service:
+        condition: service_started
+
+  payment-service:
+    <<: *service-defaults
+    image: ${IMAGE_PREFIX:?Set IMAGE_PREFIX}/ecom-payment-service:${IMAGE_TAG:?Set IMAGE_TAG}
+    environment:
+      DATABASE_URL: postgres://payment_svc:${PAYMENT_DB_PASSWORD}@payment-db:5432/payments
+      ORDER_SERVICE_URL: http://order-service:8084
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://${DOMAIN:?Set DOMAIN or PUBLIC_BASE_URL}}
+      SAFEPAY_API_KEY: ${SAFEPAY_API_KEY:?Set SAFEPAY_API_KEY}
+      SAFEPAY_MERCHANT_SECRET: ${SAFEPAY_MERCHANT_SECRET:?Set SAFEPAY_MERCHANT_SECRET}
+      SAFEPAY_WEBHOOK_SECRET: ${SAFEPAY_WEBHOOK_SECRET:?Set SAFEPAY_WEBHOOK_SECRET}
+      SAFEPAY_ENV: sandbox
+      SAFEPAY_MOCK: ${SAFEPAY_MOCK:-false}
+    depends_on:
+      payment-db:
+        condition: service_healthy
+
+  notification-service:
+    <<: *service-defaults
+    image: ${IMAGE_PREFIX:?Set IMAGE_PREFIX}/ecom-notification-service:${IMAGE_TAG:?Set IMAGE_TAG}
+    environment:
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM: ${RESEND_FROM:-onboarding@resend.dev}
+      EMAIL_MOCK: ${EMAIL_MOCK:-true}
+
+  nginx:
+    <<: *service-defaults
+    image: nginx:1.27-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ${NGINX_CONF:-./nginx/default.conf}:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/routes.conf:/etc/nginx/routes.conf:ro
+      - ./certbot/www:/var/www/certbot:ro
+      - ./certbot/conf:/etc/letsencrypt:ro
+    depends_on:
+      - user-service
+      - product-service
+      - cart-service
+      - order-service
+      - payment-service
+
+  certbot:
+    image: certbot/certbot
+    profiles: ["tools"]
+    logging: *logging
+    volumes:
+      - ./certbot/www:/var/www/certbot
+      - ./certbot/conf:/etc/letsencrypt
+
+volumes:
+  user_db_data:
+  product_db_data:
+  order_db_data:
+  payment_db_data:
+  cart_redis_data:
