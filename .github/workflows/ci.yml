@@ -7,13 +7,18 @@ on:
     paths-ignore:
       - '**.md'
 
+# SQLx 0.7.4 relies on the pre-1.100 never-type fallback for Rust 2021.
+env:
+  RUST_TOOLCHAIN_VERSION: '1.96.0'
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: fmt
@@ -51,6 +56,7 @@ jobs:
           pids=()
           for svc in "${services[@]}"; do
             docker buildx build \
+              --build-context "rust:latest=docker-image://rust:${RUST_TOOLCHAIN_VERSION}-bookworm" \
               --cache-from "type=gha,scope=ci-cache-$svc" \
               --cache-to "type=gha,mode=max,scope=ci-cache-$svc" \
               --load \
