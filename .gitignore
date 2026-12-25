@@ -6,3 +6,13 @@
 .vscode/
 .idea/
 docker-compose.override.yml
+
+# Local deployment files and generated state
+/deploy/.env.deploy
+/deploy/ansible/inventory.ini
+/deploy/certbot/
+/deploy/terraform/.terraform/
+/deploy/terraform/*.tfstate*
+/deploy/terraform/*.tfvars
+/deploy/terraform/*.tfvars.json
+*.pem
