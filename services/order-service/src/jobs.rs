@@ -8,7 +8,6 @@ use crate::handlers::compensation;
 use crate::state::AppState;
 
 fn stale_cutoff(now: DateTime<Utc>, grace: Duration) -> DateTime<Utc> {
-    
     now - chrono::Duration::from_std(grace).unwrap_or_default()
 }
 
@@ -23,7 +22,6 @@ pub fn spawn_pending_order_timeout(state: AppState, grace: Duration, interval: D
             match db::get_stale_pending_orders(&state.pool, cutoff).await {
                 Ok(ids) => {
                     for id in ids {
-                        
                         match compensation::cancel_order_and_restore_stock(&state, id, None).await {
                             Ok(Some(_)) => tracing::info!(
                                 "Timeout: order {} past grace period; cancelled and stock restored",

@@ -114,8 +114,6 @@ pub async fn create_order(
         }
     };
 
-    
-
     if let Err(e) = state.client.clear_cart(&token, trace_id.as_deref()).await {
         tracing::warn!("Failed to clear cart for user {}: {:?}", user_id, e);
     }

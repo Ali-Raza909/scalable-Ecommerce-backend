@@ -14,14 +14,13 @@ use crate::state::AppState;
 fn valid_next_status(current: &str, requested: &str) -> bool {
     let allowed: &[&str] = match current {
         "pending" => &["paid", "cancelled"],
-       
+
         "paid" => &["shipped"],
         "shipped" => &["delivered"],
         _ => &[],
     };
     allowed.contains(&requested)
 }
-
 
 fn is_admin(claims: &Claims) -> bool {
     claims.role == "admin"
@@ -105,7 +104,6 @@ mod tests {
 
     #[test]
     fn paid_may_only_be_shipped_never_cancelled() {
-       
         assert!(valid_next_status("paid", "shipped"));
         assert!(!valid_next_status("paid", "cancelled"));
         assert!(!valid_next_status("paid", "delivered"));

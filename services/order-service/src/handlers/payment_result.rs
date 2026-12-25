@@ -1,6 +1,5 @@
 use axum::{extract::Path, http::StatusCode, response::Html};
 
-
 pub async fn payment_result(
     Path((order_id, result)): Path<(String, String)>,
 ) -> (StatusCode, Html<String>) {

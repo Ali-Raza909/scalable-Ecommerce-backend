@@ -35,12 +35,10 @@ fn verify_signature(signature: &str, headers: &HeaderMap, body: &[u8], secret: &
         || verify_timestamp_scheme(signature, timestamp, body, secret)
 }
 
-
 fn verify_hmac(signature: &str, body: &[u8], secret: &[u8]) -> bool {
     let computed = [hex_hmac_sha512(secret, body), hex_hmac_sha256(secret, body)];
     computed.iter().any(|c| c == signature)
 }
-
 
 fn verify_timestamp_scheme(
     signature: &str,
@@ -65,7 +63,6 @@ enum WebhookKind {
     Succeeded,
     Failed,
 }
-
 
 fn classify_event(event_type: &str, state: &str) -> Option<WebhookKind> {
     if event_type == "payment.succeeded" || matches!(state, "TRACKER_ENDED" | "PAID") {
@@ -161,7 +158,6 @@ async fn confirm_order(state: &AppState, tracker: &str, status: &str) {
     {
         Ok(resp) if resp.status().is_success() => {
             if status == "paid" {
-               
                 match resp.json::<serde_json::Value>().await {
                     Ok(body) => {
                         let order_status = body["order_status"].as_str().unwrap_or("unknown");

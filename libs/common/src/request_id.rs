@@ -8,17 +8,14 @@ use uuid::Uuid;
 
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
 
-
 #[derive(Debug, Clone, Copy)]
 pub struct RequestId(pub Uuid);
-
 
 pub fn resolve_request_id(inbound: Option<&str>) -> Uuid {
     inbound
         .and_then(|value| Uuid::parse_str(value.trim()).ok())
         .unwrap_or_else(Uuid::new_v4)
 }
-
 
 pub async fn request_id_middleware(mut request: Request, next: Next) -> Response {
     let inbound = request

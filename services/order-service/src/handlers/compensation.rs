@@ -11,7 +11,6 @@ pub struct StockUnit {
     pub quantity: i32,
 }
 
-
 pub fn order_items_to_units(items: &[OrderItem]) -> Vec<StockUnit> {
     items
         .iter()
@@ -43,7 +42,6 @@ pub async fn cancel_order_and_restore_stock(
     order_id: Uuid,
     trace: Option<&str>,
 ) -> Result<Option<Order>, AppError> {
-    
     let order = db::mark_order_cancelled_if_pending(&state.pool, order_id).await?;
 
     if order.is_some() {
