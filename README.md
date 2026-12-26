@@ -79,8 +79,8 @@ Sandbox credentials are read from `.env` (never committed):
 
 Register the webhook endpoint as `https://<public>/webhooks/safepay`. In local
 dev, expose `8085:8085` and `ngrok http <url> 8085` only for webhook testing,
-then remove the port mapping. Payment-service and the webhook are intentionally
-not gateway exposed.
+then remove the port mapping. The local Traefik gateway keeps Payment Service
+private. The AWS Nginx gateway exposes `/webhooks/safepay` for sandbox callbacks.
 
 ## Email via Resend
 
@@ -147,6 +147,122 @@ skipped):
 Because the regression self signs webhooks and email is mocked, the E2E stage is
 fully hermetic, no real Safepay or Resend credentials required. `--load` is what
 lets compose reuse the cached images instead of rebuilding them.
+
+## AWS deployment
+
+Terraform provisions a single Ubuntu EC2 instance and an Elastic IP. Ansible
+installs Docker, pulls the six service images from Docker Hub, obtains a Let's
+Encrypt certificate, and schedules nightly certificate renewal and database backups.
+
+```text
+Internet :80/:443 → Nginx on EC2
+  /api/users/*    → User Service
+  /api/products/* → Product Service
+  /api/cart/*     → Cart Service
+  /api/orders/*   → Order Service
+  /webhooks/safepay → Payment Service
+
+Private Docker network → Notification Service, PostgreSQL, Redis
+```
+
+### First deployment
+
+Authenticate Terraform with your AWS deployment identity. In the ignored
+`deploy/terraform/terraform.tfvars`, set `ssh_cidr` to your public IPv4 address
+with `/32`. Terraform defaults to `ap-south-1` and uses the region's default VPC.
+It reads `~/.ssh/ecom.pub` by default. Run these commands from the repo root and
+review the plan before applying it.
+
+```bash
+terraform -chdir=deploy/terraform init
+terraform -chdir=deploy/terraform plan
+terraform -chdir=deploy/terraform apply
+server_ip=$(terraform -chdir=deploy/terraform output -raw ip)
+```
+
+Point your domain's DNS A record at the Elastic IP. Verify the server's SSH host
+key and add it to your local `known_hosts`. In the ignored `deploy/.env.deploy`,
+set the Docker Hub, domain, application, and integration variables listed below
+as shell assignments. Generate the database passwords as hex strings so they can
+be used in connection URLs.
+
+From a clean checkout of the commit you want to deploy, publish its images and
+run the playbook.
+
+```bash
+set -a
+source deploy/.env.deploy
+set +a
+export IMAGE_TAG="$(git rev-parse HEAD)"
+printf '%s\n' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+
+for service in user product cart order payment notification; do
+  docker buildx build --platform linux/amd64 \
+    --build-context rust:latest=docker-image://rust:1.96.0-bookworm \
+    -f "services/$service-service/Dockerfile" \
+    -t "docker.io/$DOCKERHUB_USERNAME/ecom-$service-service:$IMAGE_TAG" \
+    --push . || break
+done
+```
+
+After all six images have been published, generate the inventory and deploy.
+
+```bash
+printf '[app]\necom ansible_host=%s ansible_user=ubuntu ansible_ssh_private_key_file=~/.ssh/ecom\n' \
+  "$server_ip" > deploy/ansible/inventory.ini
+ansible-playbook -i deploy/ansible/inventory.ini deploy/ansible/playbook.yml
+curl -fsS "https://$DOMAIN/healthz"
+curl -fsS "https://$DOMAIN/api/products"
+```
+
+Register `https://<domain>/webhooks/safepay` in the Safepay sandbox. Product
+creation over the public gateway is disabled until the application enforces
+admin access on that endpoint.
+
+### GitHub Actions secrets
+
+Set the following in **Settings → Secrets and variables → Actions**. The manual
+playbook uses the same Docker Hub, domain, application, and integration settings.
+
+| Purpose | Names |
+| --- | --- |
+| Image publishing and pulls | `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` |
+| SSH from GitHub Actions | `SERVER_HOST`, `SSH_PRIVATE_KEY`, `SSH_KNOWN_HOSTS` |
+| HTTPS | `DOMAIN`, `LETSENCRYPT_EMAIL` |
+| Application | `JWT_SECRET` |
+| Databases | `USER_DB_PASSWORD`, `PRODUCT_DB_PASSWORD`, `ORDER_DB_PASSWORD`, `PAYMENT_DB_PASSWORD` |
+| Safepay sandbox | `SAFEPAY_API_KEY`, `SAFEPAY_MERCHANT_SECRET`, `SAFEPAY_WEBHOOK_SECRET` |
+| Email settings | `EMAIL_MOCK`, `RESEND_API_KEY`, `RESEND_FROM` |
+
+Use a Docker Hub token with push access. Set `SERVER_HOST` to the Elastic IP
+and `SSH_KNOWN_HOSTS` to the verified host key entry for that address. Email
+defaults to mock mode. Set `EMAIL_MOCK=false` and provide the Resend settings
+when you're ready to send email.
+
+The deployment runner needs SSH access to EC2. The default GitHub-hosted runner
+cannot connect through an SSH rule limited to your workstation's `/32`. Set the
+optional `DEPLOY_RUNNER` repository variable to the label of a trusted Linux
+runner with an allowed network path if you use a different runner.
+
+### Deploy and roll back
+
+Once `deploy.yml` is on `main` and the deployment settings are in place, a
+successful CI run on `main` publishes and deploys images tagged with that commit
+SHA. To roll back, open **Actions → Deploy → Run workflow** on `main` and enter
+the full SHA of a previously published release. Confirm the earlier application
+version can still use the current database schema before rolling back.
+
+### Costs and teardown
+
+Estimate the EC2, 30 GB `gp3` disk, and public IPv4 costs for your region before
+applying the plan. AWS Budgets provides spending alerts. [AWS Pricing Calculator](https://calculator.aws/)
+
+Copy any backups you need off the EC2 host before tearing it down. The database
+volumes and on-host backups are stored on its root disk.
+
+```bash
+terraform -chdir=deploy/terraform destroy
+```
 
 ## Known limitations
 
