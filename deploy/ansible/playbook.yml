@@ -1,0 +1,289 @@
+---
+- name: Deploy the e-commerce stack
+  hosts: app
+  become: true
+  gather_facts: false
+
+  vars:
+    app_dir: /opt/ecom
+    domain: "{{ lookup('ansible.builtin.env', 'DOMAIN') }}"
+    image_tag: "{{ lookup('ansible.builtin.env', 'IMAGE_TAG') }}"
+    letsencrypt_email: "{{ lookup('ansible.builtin.env', 'LETSENCRYPT_EMAIL') }}"
+    email_mock: "{{ lookup('ansible.builtin.env', 'EMAIL_MOCK', default='true') }}"
+    database_password_env:
+      - USER_DB_PASSWORD
+      - PRODUCT_DB_PASSWORD
+      - ORDER_DB_PASSWORD
+      - PAYMENT_DB_PASSWORD
+    required_env:
+      - DOCKERHUB_USERNAME
+      - DOCKERHUB_TOKEN
+      - DOMAIN
+      - IMAGE_TAG
+      - LETSENCRYPT_EMAIL
+      - JWT_SECRET
+      - SAFEPAY_API_KEY
+      - SAFEPAY_MERCHANT_SECRET
+      - SAFEPAY_WEBHOOK_SECRET
+
+  pre_tasks:
+    - name: Validate deployment inputs on the control machine
+      delegate_to: localhost
+      become: false
+      run_once: true
+      tags: [preflight]
+      block:
+        - name: Check required environment variables
+          ansible.builtin.assert:
+            that: lookup('ansible.builtin.env', item) | length > 0
+            fail_msg: "{{ item }} is not set"
+            quiet: true
+          loop: "{{ required_env + database_password_env }}"
+
+        - name: Check that database passwords can be used in connection URLs
+          ansible.builtin.assert:
+            that: lookup('ansible.builtin.env', item) is match('^[A-Za-z0-9._~-]+\Z')
+            fail_msg: "{{ item }} must contain only URL-safe characters. A generated hex password works."
+            quiet: true
+          loop: "{{ database_password_env }}"
+
+        - name: Check domain, image tag, and email settings
+          ansible.builtin.assert:
+            that:
+              - domain is match('(?i)^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
+              - image_tag is match('^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\Z')
+              - email_mock in ['true', 'false']
+              - email_mock == 'true' or lookup('ansible.builtin.env', 'RESEND_API_KEY') | length > 0
+            fail_msg: "Check DOMAIN, IMAGE_TAG, EMAIL_MOCK, and RESEND_API_KEY if email is enabled."
+            quiet: true
+
+    - name: Wait for SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 120
+
+    - name: Wait for cloud-init to finish
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+
+    - name: Gather Ubuntu distribution facts
+      ansible.builtin.setup:
+        gather_subset: ['!all', '!min', distribution]
+
+  tasks:
+    - name: Install certificates, APT support, and cron
+      ansible.builtin.apt:
+        name: [ca-certificates, python3-apt, cron]
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create the APT keyring directory
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: '0755'
+
+    - name: Install the Docker APT signing key
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: '0644'
+
+    - name: Add the Docker APT repository
+      ansible.builtin.apt_repository:
+        repo: >-
+          deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc]
+          https://download.docker.com/linux/ubuntu {{ ansible_facts.distribution_release }} stable
+        filename: docker
+
+    - name: Install Docker Engine and Docker Compose
+      ansible.builtin.apt:
+        name: [docker-ce, docker-ce-cli, containerd.io, docker-compose-plugin]
+
+    - name: Enable Docker and cron at boot
+      ansible.builtin.service:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+      loop: [docker, cron]
+
+    - name: Create deployment directories
+      ansible.builtin.file:
+        path: "{{ app_dir }}{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: '', mode: '0755'}
+        - {path: /nginx, mode: '0755'}
+        - {path: /certbot/www, mode: '0755'}
+        - {path: /certbot/conf, mode: '0700'}
+        - {path: /backups, mode: '0700'}
+
+    - name: Copy the production Compose file
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../docker-compose.prod.yml"
+        dest: "{{ app_dir }}/docker-compose.yml"
+        mode: '0644'
+
+    - name: Copy the shared Nginx routes
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../nginx/routes.conf"
+        dest: "{{ app_dir }}/nginx/routes.conf"
+        mode: '0644'
+      register: nginx_routes
+
+    - name: Write environment variables for Compose
+      ansible.builtin.template:
+        src: env.j2
+        dest: "{{ app_dir }}/.env"
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+
+    - name: Log in to Docker Hub
+      ansible.builtin.command:
+        argv:
+          - docker
+          - login
+          - --username
+          - "{{ lookup('ansible.builtin.env', 'DOCKERHUB_USERNAME') }}"
+          - --password-stdin
+        stdin: "{{ lookup('ansible.builtin.env', 'DOCKERHUB_TOKEN') }}"
+      no_log: true
+      changed_when: false
+
+    - name: Check for the certificate and private key
+      ansible.builtin.stat:
+        path: "{{ app_dir }}/certbot/conf/live/{{ domain }}/{{ item }}"
+        follow: true
+        get_checksum: false
+      register: certificate_files
+      loop: [fullchain.pem, privkey.pem]
+
+    - name: Record whether the certificate was present before deployment
+      ansible.builtin.set_fact:
+        certificate_present: "{{ certificate_files.results | map(attribute='stat.exists') | min }}"
+
+    - name: Render the production Nginx config
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../nginx/default.conf.j2"
+        dest: "{{ app_dir }}/nginx/default.conf"
+        mode: '0644'
+      vars:
+        tls_ready: "{{ certificate_present | bool }}"
+      register: nginx_config
+
+    - name: Pull deployment images
+      ansible.builtin.command: docker compose pull
+      args:
+        chdir: "{{ app_dir }}"
+      changed_when: false
+
+    - name: Validate the rendered Nginx config
+      ansible.builtin.command: docker compose run --rm --no-deps -T nginx nginx -t
+      args:
+        chdir: "{{ app_dir }}"
+      changed_when: false
+
+    - name: Start or update the stack
+      ansible.builtin.command: docker compose up -d --remove-orphans --no-build --pull never --wait --wait-timeout 120
+      args:
+        chdir: "{{ app_dir }}"
+
+    # Ansible replaces config files atomically. Remount them before serving traffic.
+    - name: Recreate Nginx when a mounted config file changes
+      ansible.builtin.command: docker compose up -d --no-deps --force-recreate --wait --wait-timeout 60 nginx
+      args:
+        chdir: "{{ app_dir }}"
+      when: nginx_config.changed or nginx_routes.changed
+
+    - name: Issue the first certificate and enable HTTPS
+      when: not (certificate_present | bool)
+      block:
+        - name: Obtain the certificate from Let's Encrypt
+          ansible.builtin.command:
+            chdir: "{{ app_dir }}"
+            expand_argument_vars: false
+            argv:
+              - docker
+              - compose
+              - run
+              - --rm
+              - -T
+              - certbot
+              - certonly
+              - --webroot
+              - --webroot-path
+              - /var/www/certbot
+              - --cert-name
+              - "{{ domain }}"
+              - --domains
+              - "{{ domain }}"
+              - --email
+              - "{{ letsencrypt_email }}"
+              - --agree-tos
+              - --non-interactive
+
+        - name: Render the HTTPS Nginx config
+          ansible.builtin.template:
+            src: "{{ playbook_dir }}/../nginx/default.conf.j2"
+            dest: "{{ app_dir }}/nginx/default.conf"
+            mode: '0644'
+          vars:
+            tls_ready: true
+
+        - name: Validate the HTTPS config
+          ansible.builtin.command: docker compose run --rm --no-deps -T nginx nginx -t
+          args:
+            chdir: "{{ app_dir }}"
+          changed_when: false
+
+        - name: Recreate Nginx with HTTPS enabled
+          ansible.builtin.command: docker compose up -d --no-deps --force-recreate --wait --wait-timeout 60 nginx
+          args:
+            chdir: "{{ app_dir }}"
+
+    - name: Verify the HTTPS edge and catalog from the control machine
+      ansible.builtin.uri:
+        url: "https://{{ domain }}{{ item }}"
+        status_code: 200
+        timeout: 10
+      register: smoke_test
+      until: smoke_test.status | default(0) == 200
+      retries: 10
+      delay: 6
+      loop: [/healthz, /api/products]
+      delegate_to: localhost
+      become: false
+
+    - name: Schedule nightly certificate renewal
+      ansible.builtin.cron:
+        name: ecom certbot renew
+        user: root
+        minute: '17'
+        hour: '3'
+        job: >-
+          cd {{ app_dir | quote }} && docker compose run --rm -T certbot renew --quiet
+          && docker compose exec -T nginx nginx -s reload
+
+    - name: Install the backup script
+      ansible.builtin.template:
+        src: backup.sh.j2
+        dest: "{{ app_dir }}/backup.sh"
+        owner: root
+        group: root
+        mode: '0750'
+
+    - name: Schedule nightly database backups
+      ansible.builtin.cron:
+        name: ecom database backup
+        user: root
+        minute: '0'
+        hour: '2'
+        job: "{{ (app_dir ~ '/backup.sh') | quote }}"
+
+    - name: Remove unused images older than 72 hours
+      ansible.builtin.command: docker image prune -af --filter until=72h
+      changed_when: false
