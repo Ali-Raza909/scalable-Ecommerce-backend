@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+cd {{ app_dir | quote }}
+backup_dir=backups
+mkdir -p -- "$backup_dir"
+
+exec 9>"$backup_dir/.backup.lock"
+flock -n 9
+
+stamp=$(date -u +%Y-%m-%dT%H%M%S%NZ)
+staging_dir=$(mktemp -d "$backup_dir/.staging.XXXXXX")
+trap 'rm -rf -- "$staging_dir"' EXIT
+
+for target in user-db:user_svc:users product-db:product_svc:products \
+              order-db:order_svc:orders payment-db:payment_svc:payments; do
+    IFS=: read -r service db_user database <<< "$target"
+    docker compose exec -T "$service" pg_dump --no-password --username "$db_user" --dbname "$database" \
+        | gzip > "$staging_dir/$database-$stamp.sql.gz"
+done
+
+mv -- "$staging_dir"/*.sql.gz "$backup_dir/"
+find "$backup_dir" -maxdepth 1 -type f -name '*.sql.gz' -mmin +10080 -delete
