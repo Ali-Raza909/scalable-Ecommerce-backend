@@ -1,0 +1,175 @@
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Existing image tag to deploy (full commit SHA)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  # Match the builder used by the CI workflow.
+  RUST_TOOLCHAIN_VERSION: '1.96.0'
+
+jobs:
+  build-push:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        service: [user, product, cart, order, payment, notification]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Publish the service image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: services/${{ matrix.service }}-service/Dockerfile
+          platforms: linux/amd64
+          build-contexts: rust:latest=docker-image://rust:${{ env.RUST_TOOLCHAIN_VERSION }}-bookworm
+          push: true
+          tags: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/ecom-${{ matrix.service }}-service:${{ github.event.workflow_run.head_sha }}
+          cache-from: type=gha,scope=deploy-${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=deploy-${{ matrix.service }}
+
+  deploy:
+    needs: build-push
+    if: >-
+      !cancelled() &&
+      ((github.event_name == 'workflow_run' && needs.build-push.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ${{ vars.DEPLOY_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    environment: production
+    permissions:
+      actions: read
+      contents: read
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+
+    steps:
+      - name: Select the image tag
+        id: release
+        shell: bash
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag || github.event.workflow_run.head_sha }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The image tag must be a full commit SHA."
+            exit 1
+          fi
+
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            latest_ci_run=$(
+              curl -fsS --retry 3 --max-time 30 \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" |
+                python3 -c 'import json, sys; print(json.load(sys.stdin)["workflow_runs"][0]["id"])'
+            )
+            if [[ "$latest_ci_run" != "$CI_RUN_ID" ]]; then
+              echo 'A newer successful CI run has superseded this deployment.'
+              exit 0
+            fi
+          fi
+
+          printf 'image_tag=%s\n' "$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v6
+        if: steps.release.outputs.image_tag != ''
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Run Ansible over SSH
+        if: steps.release.outputs.image_tag != ''
+        working-directory: deploy/ansible
+        shell: bash
+        env:
+          IMAGE_TAG: ${{ steps.release.outputs.image_tag }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOMAIN: ${{ secrets.DOMAIN }}
+          LETSENCRYPT_EMAIL: ${{ secrets.LETSENCRYPT_EMAIL }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          USER_DB_PASSWORD: ${{ secrets.USER_DB_PASSWORD }}
+          PRODUCT_DB_PASSWORD: ${{ secrets.PRODUCT_DB_PASSWORD }}
+          ORDER_DB_PASSWORD: ${{ secrets.ORDER_DB_PASSWORD }}
+          PAYMENT_DB_PASSWORD: ${{ secrets.PAYMENT_DB_PASSWORD }}
+          SAFEPAY_API_KEY: ${{ secrets.SAFEPAY_API_KEY }}
+          SAFEPAY_MERCHANT_SECRET: ${{ secrets.SAFEPAY_MERCHANT_SECRET }}
+          SAFEPAY_WEBHOOK_SECRET: ${{ secrets.SAFEPAY_WEBHOOK_SECRET }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          RESEND_FROM: ${{ secrets.RESEND_FROM || 'onboarding@resend.dev' }}
+          EMAIL_MOCK: ${{ secrets.EMAIL_MOCK || 'true' }}
+          ANSIBLE_HOST_KEY_CHECKING: 'True'
+        run: |
+          : "${SSH_PRIVATE_KEY:?Set the SSH_PRIVATE_KEY secret}"
+          : "${SSH_KNOWN_HOSTS:?Set the SSH_KNOWN_HOSTS secret}"
+          : "${SERVER_HOST:?Set the SERVER_HOST secret to the Elastic IP}"
+
+          umask 077
+          ssh_dir=$(mktemp -d "$RUNNER_TEMP/ecom-ssh.XXXXXX")
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+
+          if ! ssh-keygen -F "$SERVER_HOST" -f "$ssh_dir/known_hosts" >/dev/null; then
+            echo '::error::SSH_KNOWN_HOSTS must contain the verified host key for SERVER_HOST.'
+            exit 1
+          fi
+
+          python3 - "$ssh_dir" <<'PY'
+          import ipaddress
+          import json
+          import os
+          from pathlib import Path
+          import shlex
+          import sys
+
+          directory = Path(sys.argv[1])
+          ssh_options = [
+              "-o", "StrictHostKeyChecking=yes",
+              "-o", f"UserKnownHostsFile={directory / 'known_hosts'}",
+              "-o", "IdentitiesOnly=yes",
+          ]
+          host = {
+              "ansible_host": str(ipaddress.IPv4Address(os.environ["SERVER_HOST"])),
+              "ansible_user": "ubuntu",
+              "ansible_ssh_private_key_file": str(directory / "key"),
+              "ansible_ssh_common_args": shlex.join(ssh_options),
+          }
+          (directory / "inventory.json").write_text(json.dumps({"app": {"hosts": {"ecom": host}}}))
+          PY
+
+          pipx run --spec 'ansible-core~=2.19.0' ansible-playbook -i "$ssh_dir/inventory.json" playbook.yml
