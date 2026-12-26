@@ -1,0 +1,32 @@
+server {
+    listen 80;
+    server_name {{ domain }};
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    location / {
+{% if tls_ready %}
+        return 308 https://{{ domain }}$request_uri;
+{% else %}
+        return 503;
+{% endif %}
+    }
+}
+
+{% if tls_ready %}
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name {{ domain }};
+
+    ssl_certificate     /etc/letsencrypt/live/{{ domain }}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/{{ domain }}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    include /etc/nginx/routes.conf;
+}
+{% endif %}
