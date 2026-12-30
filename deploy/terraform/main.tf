@@ -16,12 +16,11 @@ data "aws_vpc" "default" {
 }
 
 data "aws_ami" "ubuntu" {
-  most_recent = true
-  owners      = ["099720109477"] # Canonical
+  owners = ["099720109477"] # Canonical
 
   filter {
     name   = "name"
-    values = ["ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*"]
+    values = ["ubuntu/images/hvm-ssd-gp3/ubuntu-resolute-26.04-amd64-server-20261229"]
   }
 }
 
@@ -73,7 +72,7 @@ resource "aws_instance" "app" {
   instance_type               = var.instance_type
   key_name                    = aws_key_pair.app.key_name
   vpc_security_group_ids      = [aws_security_group.app.id]
-  associate_public_ip_address = false
+  associate_public_ip_address = true
 
   metadata_options {
     http_tokens = "required"
